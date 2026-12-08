@@ -1,0 +1,73 @@
+name: Build Aseprite dev (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Aseprite branch or tag to build (main = latest dev)
+        required: true
+        default: main
+
+jobs:
+  build:
+    name: Build Aseprite ${{ inputs.ref }} for Windows
+    runs-on: windows-latest
+    steps:
+      - name: Clone Aseprite
+        shell: bash
+        run: git clone --recurse-submodules -j8 --branch "${{ inputs.ref }}" https://github.com/aseprite/aseprite
+
+      - name: Read version info
+        id: info
+        shell: bash
+        working-directory: aseprite
+        run: |
+          echo "skia_tag=$(tr -d '\r\n' < laf/misc/skia-tag.txt)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(git log -1 --format=%cs)" >> "$GITHUB_OUTPUT"
+
+      - name: Download Skia ${{ steps.info.outputs.skia_tag }}
+        shell: bash
+        working-directory: aseprite
+        run: |
+          curl -fsSL -o skia.zip "https://github.com/aseprite/skia/releases/download/${{ steps.info.outputs.skia_tag }}/Skia-Windows-Release-x64.zip"
+          7z x skia.zip -oskia > /dev/null
+
+      - uses: aseprite/get-ninja@main
+      - uses: ilammy/msvc-dev-cmd@v1.13.0
+
+      - name: Configure
+        shell: bash
+        working-directory: aseprite
+        run: |
+          SKIA="$(cygpath -m "$PWD/skia")"
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_TESTS=OFF \
+            -DENABLE_I18N_STRINGS=ON \
+            -DENABLE_SCRIPTING=ON \
+            -DENABLE_CCACHE=OFF \
+            -DLAF_BACKEND=skia \
+            -DSKIA_DIR="$SKIA" \
+            -DSKIA_LIBRARY_DIR="$SKIA/out/Release-x64" \
+            -DSKIA_LIBRARY="$SKIA/out/Release-x64/skia.lib"
+
+      - name: Compile
+        shell: bash
+        working-directory: aseprite/build
+        run: ninja aseprite
+
+      - name: Package
+        shell: bash
+        working-directory: aseprite/build/bin
+        run: |
+          find . -mindepth 1 -maxdepth 1 ! -name 'aseprite.exe' ! -name 'data' -exec rm -rf {} +
+          rm -rf data/strings.git/.git
+          echo '# This file is here so Aseprite behaves as a portable program' > aseprite.ini
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aseprite-dev-${{ steps.info.outputs.date }}-${{ steps.info.outputs.sha }}-Windows
+          path: aseprite/build/bin
+          retention-days: 7
